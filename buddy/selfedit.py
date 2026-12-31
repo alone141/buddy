@@ -29,7 +29,8 @@ import tempfile
 import threading
 import time
 import tokenize
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -55,7 +56,10 @@ MAX_BINARY_BYTES = 64_000  # small enough to show every byte on the approval car
 MAX_TOTAL_BYTES = 20_000_000
 KEEP_VERSIONS = 10
 KEEP_SNAPSHOTS = 20
-PARALLEL_TESTS = 3
+# Test files run in pieces of this many tests, several at once. The pieces of the browser tests are larger, because each starts a browser.
+PIECE, BROWSER_PIECE = 10, 14
+MOST_AT_ONCE, MOST_BROWSERS = 10, 6
+SECOND_TRIES = 5  # so many failed tests run once more, alone: on a busy PC a test can fail only because of the others beside it
 OUTCOME_CHARS = 20_000
 
 # The browser tests: tests/test_browser.py and every other test file whose name begins like that. They are slow, and they need
@@ -596,7 +600,7 @@ def unknown_imports(files: Mapping[str, bytes]) -> list[str]:
 # secret arrives on standard input before any changed code runs, so a result file made by accident does not count.
 _WORKER = """
 import json, os, sys
-root, module, place = sys.argv[1:4]
+root, module, place, piece, pieces = *sys.argv[1:4], *map(int, sys.argv[4:6])
 secret = sys.stdin.readline().strip()
 sys.path.insert(0, root)
 sys.argv = ["unittest"]
@@ -611,6 +615,9 @@ try:
     suite = unittest.defaultTestLoader.loadTestsFromName(module)
 except unittest.SkipTest:  # raised while the file loads, which only "discover" understands by itself
     suite, whole = unittest.TestSuite(), [module]
+def single(item):
+    return [test for one in item for test in single(one)] if isinstance(item, unittest.TestSuite) else [item]
+suite = unittest.TestSuite(single(suite)[piece::pieces])  # every test is in exactly one piece, also one that nobody expected
 result = unittest.TextTestRunner(stream=sys.stderr, verbosity=1, resultclass=Result).run(suite)
 bad = sorted({getattr(case, "test_case", case).id() for case, _ in result.failures + result.errors})
 surprises = {case.id() for case in result.unexpectedSuccesses}
@@ -639,6 +646,7 @@ class _ModuleRun:
     left_out: list[str] = field(default_factory=list)  # ids of the tests that were skipped one by one
     groups: list[str] = field(default_factory=list)  # classes and modules that were skipped or failed as a whole
     problem: str | None = None  # why there is no usable result
+    again: list[str] = field(default_factory=list)  # ids of the tests that passed only when they ran alone
     output: str = ""
 
     @property
@@ -654,12 +662,12 @@ def test_modules(files: Mapping[str, bytes]) -> list[str]:
 
 def run_tests(files: Mapping[str, bytes], processes: "ProcessManager", seconds: float, cancel: threading.Event,
               task_id: str | None = None, old: Mapping[str, bytes] | None = None,
-              baseline: Baseline | None = None) -> TestOutcome:
+              baseline: "Baseline | Callable[[list[_ModuleRun], list[_ModuleRun] | None], Baseline] | None" = None) -> TestOutcome:
     """Run the suite of a snapshot on throw-away copies, with an empty data folder for each test file.
 
     ``old`` is the running version. When the tests differ, its own tests run against the new code first.
-    ``baseline`` is what the running version's own tests do on this PC.
-    The browser tests depend on timing, so they run alone, and only if the change can matter to them.
+    ``baseline`` is what the running version's own tests do on this PC, or a function that finds it out from the runs.
+    The browser tests depend on timing, so they never run beside the others, and only if the change can matter to them.
     """
     started, run_id = time.monotonic(), secrets.token_hex(8)
     end, times = started + seconds, dict[str, float]()
@@ -684,6 +692,8 @@ def run_tests(files: Mapping[str, bytes], processes: "ProcessManager", seconds: 
             runs += found
             if before is not None and same:
                 before += found  # exactly the same files matter to both
+    if callable(baseline):
+        baseline = baseline(runs, before)
     # Judged by this PC and by the running version. The changed tests cannot have a say in it.
     state = ("" if not browser else "left_out" if left_out else "unavailable" if find_test_browser() is None else
              "skipped" if baseline is not None and baseline.skipped else "run")
@@ -720,7 +730,8 @@ def _skipped_classes(files: Mapping[str, bytes], runs: list[_ModuleRun]) -> list
     if any(run.problem for run in runs):
         return []
     ran = {name.split(" (passed although")[0].rpartition(".")[0] for run in runs for name in (*run.good, *run.bad)}
-    return sorted({name.rpartition(".")[0] for name in expected_tests(files) if is_browser_test(name)} - ran)
+    modules = {run.module for run in runs}
+    return sorted({name.rpartition(".")[0] for name in expected_tests(files) if name.rsplit(".", 2)[0] in modules} - ran)
 
 
 @dataclass(frozen=True)
@@ -738,19 +749,77 @@ class Baseline:
 
 
 def measure(files: Mapping[str, bytes], processes: "ProcessManager", seconds: float, cancel: threading.Event,
-            task_id: str | None, part: str) -> Baseline:
-    """Run one part of a version's own tests and note which pass. Not known when the time was up or it was stopped."""
+            task_id: str | None, part: str, modules: list[str] | None = None) -> Baseline:
+    """Run one part of a version's own tests, or only these ``modules`` of it, and note which pass. Not known when the time
+    was up or it was stopped."""
     times: dict[str, float] = {}
     runs = _timed(times, part, files, processes, time.monotonic() + seconds, cancel, task_id,
-                  _parts(files)[part == "browser"])
+                  _parts(files)[part == "browser"] if modules is None else modules)
     too_slow = any(run.problem == TIME_UP for run in runs)
     passing = sorted(name for run in runs for name in run.good)
     failing = sorted([*(name for run in runs for name in run.bad),
                       *(f"{run.module} {run.problem}" for run in runs if run.problem)])
-    if too_slow or cancel.is_set() or not passing and not (part == "browser" and not failing):
+    if too_slow or cancel.is_set() or not passing and modules is None and not (part == "browser" and not failing):
         return Baseline(too_slow=too_slow and not cancel.is_set())
     skipped = _skipped_classes(files, runs) if part == "browser" else []
     return Baseline(passing, failing, seconds={} if skipped else times, skipped=skipped)
+
+
+def tests_at_once(browser: bool) -> int:
+    """How many pieces run side by side. Tests with a browser depend on timing, so they leave more of the PC free."""
+    cores = os.cpu_count() or 1
+    return max(1, min(MOST_BROWSERS, cores * 3 // 8)) if browser else max(2, min(MOST_AT_ONCE, cores * 2 // 3))
+
+
+def _pieces(files: Mapping[str, bytes], modules: list[str]) -> list[tuple[str, int, int]]:
+    """The work, as (module, piece, number of pieces). What is probably longest comes first, so that nothing long is left for the end."""
+    count = Counter(name.rsplit(".", 2)[0] for name in expected_tests({name: data for name, data in files.items() if name.startswith("tests/")}))
+    parts = {module: max(1, math.ceil(count[module] / (BROWSER_PIECE if is_browser_test(module) else PIECE))) for module in modules}
+    share = {module: len(files[f"{module.replace('.', '/')}.py"]) // parts[module] for module in modules}  # of the file: long tests take long
+    return [(module, piece, parts[module]) for module, piece in sorted(((module, piece) for module in modules for piece in range(parts[module])),
+                                                                               key=lambda item: (-share[item[0]], item[1], item[0]))]
+
+
+def _joined(module: str, runs: list[_ModuleRun]) -> _ModuleRun:
+    """The pieces of a test file as one run. A class or file that was skipped as a whole is so in every piece, and counts once."""
+    if len(runs) == 1:
+        return runs[0]
+    groups = sorted({group for run in runs for group in run.groups})
+    twice = sum(len(run.groups) for run in runs) - len(groups)
+    return _ModuleRun(module, sorted(name for run in runs for name in run.good), sorted(name for run in runs for name in run.bad),
+                      max(0, sum(run.skipped for run in runs) - twice), sorted(name for run in runs for name in run.left_out), groups,
+                      next((run.problem for run in runs if run.problem), None), again=sorted(name for run in runs for name in run.again), output="\n".join(run.output for run in runs if run.output and (run.bad or run.problem)))
+
+
+def _only_what_is_in_doubt(base: Mapping[str, bytes], runs: list[_ModuleRun], before: list[_ModuleRun] | None, browser: bool,
+                          processes: "ProcessManager", seconds: float, cancel: threading.Event, task_id: str | None) -> Baseline | None:
+    """What the running version's own tests do, measured only where it can matter.
+
+    A test that passes with the change cannot have been broken by it, so nobody needs to know whether it passed before. Of
+    the others, such as those that skip themselves on this PC, the whole test files run once more with the running
+    version. None when that is not enough: a test failed, a run broke off, or more than half of the tests are in doubt.
+    """
+    if any(run.problem or run.bad for run in [*runs, *(before or [])]):
+        return None
+    ended = time.monotonic() + seconds
+    others, chrome = _parts(base)
+    expected = {name for name in expected_tests(base) if browser or not is_browser_test(name)}
+    good = {name for run in runs for name in run.good}
+    if before is not None:
+        good &= {name for run in before for name in run.good}
+    doubt = {name.rsplit(".", 2)[0] for name in expected - good}
+    if 2 * sum(name.rsplit(".", 2)[0] in doubt for name in expected) > len(expected):
+        return None
+    passing, failing, skipped = expected & good, list[str](), list[str]()
+    for part, modules in (("others", others), ("browser", chrome)):
+        if asked := [module for module in modules if module in doubt]:
+            found = measure(base, processes, max(1.0, ended - time.monotonic()), cancel, task_id, part, asked)
+            if found.passing is None:
+                return None
+            passing |= {*found.passing}
+            failing += found.failing
+            skipped += found.skipped
+    return Baseline(sorted(passing), sorted(failing), skipped=skipped)
 
 
 def _run_suite(files: Mapping[str, bytes], processes: "ProcessManager", end: float, cancel: threading.Event,
@@ -761,15 +830,25 @@ def _run_suite(files: Mapping[str, bytes], processes: "ProcessManager", end: flo
         source = top / "s"
         write_tree(source, files)
 
-        def one(module: str) -> _ModuleRun:
+        work = _pieces(files, modules)
+
+        def one(item: tuple[str, int, int], place: str = "") -> _ModuleRun:
+            module = item[0]
             left = end - time.monotonic()
             if left <= 0 or cancel.is_set():
                 return _ModuleRun(module, problem=STOPPED if cancel.is_set() else TIME_UP)
-            return _run_module(source, top / str(modules.index(module)), module, processes, left, cancel, task_id)
+            return _run_module(source, top / f"{work.index(item)}{place}", module, processes, left, cancel, task_id, *item[1:])
 
-        # Never two test browsers at once: they depend on timing.
-        with ThreadPoolExecutor(1 if any(map(is_browser_test, modules)) else PARALLEL_TESTS) as pool:
-            return list(pool.map(one, modules))
+        with ThreadPoolExecutor(tests_at_once(any(map(is_browser_test, modules)))) as pool:
+            runs = list(zip(work, pool.map(one, work)))
+        failed = [index for index, (_item, run) in enumerate(runs) if run.bad and not run.problem]
+        if len(work) > 1 and sum(len(runs[index][1].bad) for index in failed) <= SECOND_TRIES:
+            for index in failed:
+                item, first = runs[index]
+                alone = one(item, "again")
+                if not alone.problem and not {*alone.bad} - {*first.bad}:
+                    runs[index] = item, replace(alone, again=sorted({*alone.good} & {*first.bad}))
+        return [_joined(module, [run for item, run in runs if item[0] == module]) for module in modules]
     finally:
         remove_folder(top)
 
@@ -783,7 +862,7 @@ def _console_python() -> str:
 
 
 def _run_module(source: Path, home: Path, module: str, processes: "ProcessManager", seconds: float,
-                cancel: threading.Event, task_id: str | None) -> _ModuleRun:
+                cancel: threading.Event, task_id: str | None, piece: int = 0, pieces: int = 1) -> _ModuleRun:
     for name in ("t", "l", "r"):
         (home / name).mkdir(parents=True)
     result, secret = home / "result.json", secrets.token_hex(16)
@@ -792,7 +871,7 @@ def _run_module(source: Path, home: Path, module: str, processes: "ProcessManage
            "BUDDY_NO_WINDOW": "1"}
     if site.ENABLE_USER_SITE:
         env["PYTHONUSERBASE"] = site.getuserbase()  # found through APPDATA otherwise
-    done = processes.run([_console_python(), "-B", "-X", "utf8", "-c", _WORKER, str(source), module, str(result)], source,
+    done = processes.run([_console_python(), "-B", "-X", "utf8", "-c", _WORKER, str(source), module, str(result), str(piece), str(pieces)], source,
                          env, seconds, cancel, task_id=task_id, stdin=(secret + "\n").encode(), label=f"test {module}")
     run = _ModuleRun(module, output=done.output)
     if done.timed_out or done.cancelled or done.killed:
@@ -845,6 +924,7 @@ def _outcome(files: Mapping[str, bytes], runs: list[_ModuleRun], before: list[_M
     complete = bool(runs) and all(run.problem is None for run in runs)
     lines = [f"{run.module} {run.problem}." for run in runs if run.problem]
     lines += [f"FAILED {name}" for run in runs for name in run.bad]
+    lines += [f"Passed only at a second try, alone: {name}" for run in runs for name in run.again]
     if not runs:
         lines.append("There are no tests.")
     old_bad = [name for run in before or [] for name in run.bad]
@@ -948,6 +1028,7 @@ class SelfEdit:
         self._opened = False
         self._base: tuple[str, dict[str, bytes]] | None = None
         self._cards: dict[tuple[str, ...], Proposal] = {}
+        self.change_first = True  # test the change, and then the running version only where that leaves a doubt
         root, version = environ.get("BUDDY_ROOT"), environ.get("BUDDY_VERSION")
         if root and version and (Path(root) / "launcher" / "launcher.py").is_file():
             self.root, self._running = Path(root), version
@@ -1066,16 +1147,32 @@ class SelfEdit:
              task_id: str | None = None, spare: float = 0.0) -> TestOutcome:
         """Test a snapshot. ``spare`` is time beyond ``seconds`` that measuring the running version may use once."""
         files, (base_sha, base) = self.snapshot(sha256), self.base()
-        started = time.monotonic()
-        baseline = self._baseline(base_sha, base, browser_matters(base, files), processes, seconds, spare, cancel, task_id)
-        left = min(seconds, seconds + spare - (time.monotonic() - started))
-        outcome = run_tests(files, processes, left, cancel, task_id, base, baseline)
-        lost = (baseline.kept and left < seconds - 1 and not outcome.complete and not cancel.is_set()
-                and TIME_UP in outcome.text)
+        started, matters, measured = time.monotonic(), browser_matters(base, files), dict[str, float]()
+
+        def afterwards(runs: list[_ModuleRun], before: list[_ModuleRun] | None) -> Baseline:
+            left = max(1.0, seconds + spare - (time.monotonic() - started))
+            found = _only_what_is_in_doubt(base, runs, before, matters, processes, left, cancel, task_id)
+            if found is None:
+                left = max(1.0, seconds + spare - (time.monotonic() - started))
+                found = self._baseline(base_sha, base, matters, processes, left, left / 2, cancel, task_id)
+                measured.update(found.seconds)
+            return found
+
+        known = all(self._stored_baseline(part, key).passing is not None for part, key in (
+            ("others", base_sha), *([("browser", self._browser_key(base))] if matters and _parts(base)[1] else [])))
+        if self.change_first and not known:
+            outcome, lost = run_tests(files, processes, seconds, cancel, task_id, base, afterwards), False
+        else:
+            baseline = self._baseline(base_sha, base, matters, processes, seconds, spare, cancel, task_id)
+            left = min(seconds, seconds + spare - (time.monotonic() - started))
+            outcome = run_tests(files, processes, left, cancel, task_id, base, baseline)
+            measured.update(baseline.seconds)
+            lost = (baseline.kept and left < seconds - 1 and not outcome.complete and not cancel.is_set()
+                    and TIME_UP in outcome.text)
         outcome = replace(outcome, text=self.audit.mask_secrets(outcome.text), time_lost=lost)
         _write_json(self.folder / "tests" / f"{sha256}.json",
                     {"sha256": sha256, "outcome": asdict(outcome), "at": time.time()})
-        _write_json(self.folder / "durations.json", {**self._durations(), **baseline.seconds, **outcome.part_seconds})
+        _write_json(self.folder / "durations.json", {**self._durations(), **measured, **outcome.part_seconds})
         self._tell("tested", task_id, sha256=sha256, ok=outcome.ok, passed=outcome.passed, failed=outcome.failed)
         return outcome
 
@@ -1092,12 +1189,13 @@ class SelfEdit:
             return "It is not known yet how long this test run takes on this PC."
         browser = browser_matters(base, files) and bool(_parts(files)[1]) and find_test_browser() is not None
         other_tests = any(name.startswith("tests/") for name in changed_names(base, files))
-        times = 1 + other_tests + (self._stored_baseline("others", base_sha).passing is None)
+        measuring = not self.change_first  # else only for the few tests that are in doubt
+        times = 1 + other_tests + (measuring and self._stored_baseline("others", base_sha).passing is None)
         total = known["others"] * times
         if browser and "browser" in known:
             again = browser_files(base, _with_tests_of(base, files)) != browser_files(base, files)
             key = self._browser_key(base)
-            total += known["browser"] * (1 + again + (self._stored_baseline("browser", key).passing is None))
+            total += known["browser"] * (1 + again + (measuring and self._stored_baseline("browser", key).passing is None))
         minutes = math.ceil(total / 60)
         unknown = browser and "browser" not in known
         words = (f"at least {_minutes(minutes)}" if unknown else

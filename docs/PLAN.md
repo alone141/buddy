@@ -155,6 +155,11 @@ Both add lines to `web/api.py`, `strings.js`, `settings.js`, `app.css`, `store.p
 
 # Later
 
+## From the check of the 0.5.0 package
+- After going back to 0.1.0 and returning, notes that a task saved there are not marked "Not looked at": 0.1.0 does not say who wrote a note. In `_check_notes`, after the
+  first start, a note without a row in `note_tasks` should count as not looked at.
+- A website that lets the user in without any visible sign is entered but not saved. Asking the user "Are you signed in now?" would settle it.
+
 ## From the small-screen and keyboard check of 0.4.0 (web)
 - After "Look at the page", after opening a Settings page or a search result, and in the views of teaching, the focus is lost. It belongs on the heading of the new view, so that a screen reader says it.
 - The message of an outdated form should name the fields that are different.

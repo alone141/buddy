@@ -629,8 +629,13 @@ Buddy can change and extend its own code with the configured model. The running 
 1. `self_checkout` copies the source of the running version (`buddy/`, `tests/`, `docs/`) into
    `<task workspace>/buddy-workshop/<id>`. The ordinary file tools edit it under the ordinary rules.
 2. `self_test` takes a snapshot, hashes it, and runs the tests (the browser tests, which are
-   `test_browser` and every `test_browser_<name>`, one after the other and only if the change can matter to them, and the card says so) on the snapshot in a child process with a
+   `test_browser` and every `test_browser_<name>`, never beside other tests and only if the change can matter to them, and the card says so) on the snapshot in a child process with a
    temporary data folder and no API key. The outcome is stored against the hash. It asks first, because it runs changed code.
+   **Speed without seeing less:** test files run in pieces of about 10 tests (14 with a browser), as many at once as the processor allows (at most 10, or 6 hidden browsers). A piece
+   is every n-th test that the file really loads, so each test is in exactly one, and the result is still compared with the tests in the source. The change runs first. A test that
+   passes with it cannot have been broken by it, so the running version's own tests run afterwards only for files with a test that did not pass, was skipped or is gone
+   (`_only_what_is_in_doubt`). After a failure, a run that broke off, or when more than half is in doubt, the running version is measured in full, once for each version. Up to five
+   failed tests run once more, alone, because a busy PC can make them fail; the result names those that passed only then.
 3. `self_propose_update` needs a completed `self_test` for the same hash. It asks with the reason, the full diff, the test
    outcome and a clear warning when safety code changed (policy, loop, store, approvals, paths, processes, audit,
    self-editing, sign-in, or a changed or removed test). Failed tests are allowed only with that fact at the top of the card.

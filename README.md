@@ -64,7 +64,7 @@ down.
 **2. Copy the zip to the offline PC**, for example on a USB stick. To be sure that it is still the same file, compare its
 number there:
 
-    Get-FileHash .\Buddy-0.5.0-win64.zip
+    Get-FileHash .\Buddy-0.5.1-win64.zip
 
 **3. Unpack the zip** (right click, Extract All) and double click **Install Buddy**.
 
@@ -689,9 +689,13 @@ the same model as for other tasks. It never changes the version that is running.
    the **Updates** page, does it at once. A running task then pauses and continues after the restart, but programs that Buddy
    started end.
 
-**How long the tests take:** a few minutes, and clearly longer when the browser tests are needed. Those alone take about 11
-minutes for each pass, and the first time Buddy also has to measure its present version. Once it has measured that on your
-PC, the card shows the expected time.
+**How long the tests take:** on the PC where Buddy was made about 4 to 6 minutes, and about 9 to 12 when the browser tests are
+needed. A PC with fewer processor cores, or one that is busy, takes longer. After the first run the card shows the expected
+time. Buddy tests the change first, and then runs your present version only for test files that leave a doubt. If a test
+failed, it measures your present version in full, which can take as long again.
+
+A few tests can fail only because the PC is busy. If up to five fail, Buddy runs them once more, alone, and the result names
+those that passed only then.
 
 **The browser tests** run only if a change can affect how Buddy controls the browser. For other changes, for example to texts
 of the page, they are left out, and the card says so. They use Google Chrome if it is installed, and otherwise the Chromium

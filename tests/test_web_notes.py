@@ -108,7 +108,7 @@ const area = root.querySelector(".note-form textarea"); area.value += "!"; area.
         self.demo.store._con().execute("UPDATE skills SET approved_at=1")
         self.demo.store.set_setting("skills.counted_since", 1.0)
         found = self.write("""
-await show("skills/photo-names", "Never overwrite a photo"); say([root.querySelector(".skill").shown, root.querySelectorAll(".task-row").find((x) => x.shown.includes("photo-names")).shown]);""")
+await show("skills/photo-names", "Never overwrite a photo"); const row = () => root.querySelectorAll(".task-row").find((x) => x.shown.includes("photo-names")); await until(row, "the list"); say([root.querySelector(".skill").shown, row().shown]);""")
         self.assertIn("Used 1 time. Last: ", found[0])
         self.assertIn(str(datetime.fromtimestamp(1).year), found[0])
         self.assertIn("That task failed", found[0])

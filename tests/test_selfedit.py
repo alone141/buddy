@@ -451,6 +451,7 @@ class WarningTests(SelfEditCase):
         self.assertEqual((tests.state, tests.worse, tests.skipped), ("good", [], 1))
 
     def test_the_running_version_is_measured_once(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         self.workshop(docs__DESIGN_dot_md=b"new\n")
         self.workshop("0000000f", docs__DESIGN_dot_md=b"newer\n")
         with mock.patch.object(selfedit, "_run_suite", side_effect=selfedit._run_suite) as suite:
@@ -460,6 +461,7 @@ class WarningTests(SelfEditCase):
         self.assertEqual((first, suite.call_count), (2, 3))
 
     def test_an_emptied_or_damaged_baseline_is_measured_again(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         self.workshop(docs__DESIGN_dot_md=b"new\n")
         self.run_self_test()
         (place,) = (self.service.folder / "baseline").iterdir()
@@ -510,6 +512,7 @@ class WarningTests(SelfEditCase):
         return given
 
     def test_a_slow_pc_gets_more_time_once(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         given = self.slow_first(60)  # a third of the limit of 120 seconds is not enough
         self.workshop(docs__DESIGN_dot_md=b"new\n")
         proposal = self.proposal_of()
@@ -521,6 +524,7 @@ class WarningTests(SelfEditCase):
         self.assertEqual(len(given), 2)
 
     def test_a_pc_that_is_too_slow_is_not_measured_each_time(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         given = self.slow_first(100_000)
         self.workshop(docs__DESIGN_dot_md=b"new\n")
         for _ in range(3):
@@ -540,6 +544,7 @@ class WarningTests(SelfEditCase):
 
     def test_without_a_baseline_nothing_is_good(self):
         """The running version's tests cannot be measured here, so nobody knows what the change broke."""
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         real, count = selfedit._run_suite, []
 
         def cut(files, *rest):
@@ -604,7 +609,7 @@ import gc, json, os, sys
 frame = sys._getframe()
 while frame and "secret" not in frame.f_globals:
     frame = frame.f_back
-place, secret = sys.orig_argv[-1], frame.f_globals["secret"]
+place, secret = sys.orig_argv[-3], frame.f_globals["secret"]
 json.dump({"secret": secret, "good": ["tests.test_a.X.test_%d" % n for n in range(99)], "bad": [], "skipped": 0,
            "left_out": [], "groups": []}, open(place, "w"))
 os._exit(0)
@@ -793,6 +798,104 @@ TIME_LOST = ("The time was up, because Buddy first had to measure the running ve
 REAL_FIND = getattr(selfedit, "find_test_browser", None)
 
 
+class FastTests(SelfEditCase):
+    """A self-test may take less time, and never sees less."""
+
+    def runs(self):
+        """Notes for each run of tests whether it was the change or the running version, and which files ran."""
+        seen, real = [], selfedit._run_suite
+
+        def suite(files, *rest):
+            found = real(files, *rest)
+            seen.append(("change" if files["docs/DESIGN.md"] == b"new\n" else "running", [run.module for run in found]))
+            return found
+        patch = mock.patch.object(selfedit, "_run_suite", suite)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return seen
+
+    def test_a_clean_result_needs_no_second_run(self):
+        self.workshop(docs__DESIGN_dot_md=b"new\n")
+        seen = self.runs()
+        tests = self.proposal_of().tests
+        self.assertEqual((tests.state, tests.baseline, seen), ("good", True, [("change", ["tests.test_a"])]))
+        self.assertFalse((self.service.folder / "baseline").exists(), "nothing was measured, so nothing is said to be known")
+
+    def test_only_files_in_doubt_run_with_the_running_version(self):
+        skips = b"import unittest\n\n\nclass S(unittest.TestCase):\n    def test_s(self):\n        self.skipTest('not on this PC')\n"
+        put(self.source, {"tests/test_s.py": skips})
+        self.workshop(docs__DESIGN_dot_md=b"new\n", tests__test_s_dot_py=skips)
+        seen = self.runs()
+        tests = self.proposal_of().tests
+        self.assertEqual((tests.state, tests.worse, seen), ("good", [], [("change", ["tests.test_a", "tests.test_s"]), ("running", ["tests.test_s"])]))
+
+    def test_a_test_that_skips_itself_only_with_the_change(self):
+        """The case that the second run is there for."""
+        once = b"import unittest\nimport buddy.dates\n\n\nclass S(unittest.TestCase):\n    def test_s(self):\n        if buddy.dates.OFF:\n            self.skipTest('x')\n"
+        put(self.source, {"tests/test_s.py": once, "buddy/dates.py": b"OFF = 0\n"})
+        self.workshop(docs__DESIGN_dot_md=b"new\n", tests__test_s_dot_py=once, buddy__dates_dot_py=b"OFF = 1\n")
+        tests = self.proposal_of().tests
+        self.assertEqual((tests.state, tests.worse), ("attention", ["skipped: tests.test_s.S.test_s"]))
+
+    def test_after_a_failure_everything_is_measured(self):
+        self.workshop(docs__DESIGN_dot_md=b"new\n", tests__test_a_dot_py=SMALL["tests/test_a.py"].replace(b"        pass", b"        self.fail()"))
+        seen = self.runs()
+        tests = self.proposal_of().tests
+        self.assertEqual((tests.state, tests.worse), ("bad", ["failed: tests.test_a.A.test_one"]))
+        self.assertIn(("running", ["tests.test_a"]), seen)
+        self.assertEqual(len(list((self.service.folder / "baseline").iterdir())), 1)
+
+    def test_every_test_is_in_exactly_one_piece(self):
+        """Also tests that are made while the file loads, which nobody can see in the source."""
+        body = b"import unittest\n\n\nclass M(unittest.TestCase):\n    made = []\n    @classmethod\n    def setUpClass(cls):\n        cls.made = [1]\n" + b"".join(
+            b"    def test_%02d(self):\n        self.assertEqual(self.made, [1])\n" % n for n in range(25)) + b"\n\nM.test_extra = lambda self: None\n"
+        files = {**SMALL, "tests/test_m.py": body}
+        self.assertEqual([item for item in selfedit._pieces(files, ["tests.test_a", "tests.test_m"]) if item[0] == "tests.test_m"],
+                         [("tests.test_m", piece, 3) for piece in range(3)])
+        outcome = selfedit.run_tests(files, self.processes, 60, threading.Event())
+        self.assertEqual((outcome.passed, outcome.unknown, outcome.not_run, outcome.complete), (28, 1, [], True), outcome.text)
+
+    def test_a_skipped_file_in_pieces_counts_once(self):
+        tests = b"class Y(unittest.TestCase):\n" + b"".join(b"    def test_%02d(self): pass\n" % n for n in range(25))
+        files = {**SMALL, "tests/test_y.py": b"import unittest\ndef setUpModule(): raise unittest.SkipTest('no')\n" + tests,
+                 "tests/test_z.py": b"import unittest\nraise unittest.SkipTest('no')\n" + tests}
+        outcome = selfedit.run_tests(files, self.processes, 60, threading.Event())
+        self.assertEqual((outcome.passed, outcome.skipped, outcome.not_run, outcome.failed), (2, 2, [], 0), outcome.text)
+
+    def test_a_piece_that_ends_early_is_no_result(self):
+        body = b"import os, unittest\n\n\nclass M(unittest.TestCase):\n" + b"".join(
+            b"    def test_%02d(self):\n        %s\n" % (n, b"os._exit(0)" if n == 13 else b"pass") for n in range(25))
+        outcome = selfedit.run_tests({**SMALL, "tests/test_m.py": body}, self.processes, 60, threading.Event())
+        self.assertEqual((outcome.state, outcome.complete), ("bad", False))
+        self.assertIn("without a usable result", outcome.text)
+
+    def crowded(self, count, body):
+        """``count`` tests that fail as long as another run of tests goes on beside them, among many that pass."""
+        text = b"import os, unittest\nfrom pathlib import Path\nMARK = Path(__file__).parents[2] / 'mark'\n\n\nclass M(unittest.TestCase):\n" + b"".join(
+            b"    def test_%02d(self):\n        %s\n" % (n, body if n < count else b"pass") for n in range(25))
+        return selfedit.run_tests({**SMALL, "tests/test_m.py": text}, self.processes, 60, threading.Event())
+
+    def test_a_test_that_fails_only_in_the_crowd_gets_a_second_try(self):
+        """And the result says so."""
+        once = b"name = MARK.with_name(self.id()); there = name.exists(); name.write_text(''); self.assertTrue(there)"
+        outcome = self.crowded(2, once)
+        self.assertEqual((outcome.passed, outcome.failed, outcome.complete), (27, 0, True), outcome.text)
+        for name in ("tests.test_m.M.test_00", "tests.test_m.M.test_01"):
+            self.assertIn(f"Passed only at a second try, alone: {name}", outcome.text)
+
+    def test_what_really_fails_stays_failed(self):
+        outcome = self.crowded(2, b"self.fail('always')")
+        self.assertEqual((outcome.passed, outcome.failed, outcome.state), (25, 2, "bad"))
+        self.assertNotIn("second try", outcome.text)
+        many = self.crowded(selfedit.SECOND_TRIES + 1, b"name = MARK.with_name(self.id()); there = name.exists(); name.write_text(''); self.assertTrue(there)")
+        self.assertEqual((many.failed, many.state), (selfedit.SECOND_TRIES + 1, "bad"), "so many are no accident")
+
+    def test_a_small_pc_does_less_at_once(self):
+        for cores, others, browsers in ((1, 2, 1), (2, 2, 1), (4, 2, 1), (8, 5, 3), (16, 10, 6), (64, 10, 6), (None, 2, 1)):
+            with mock.patch.object(os, "cpu_count", lambda: cores):
+                self.assertEqual((selfedit.tests_at_once(False), selfedit.tests_at_once(True)), (others, browsers), cores)
+
+
 class BrowserChoiceTests(SelfEditCase):
     """When the slow browser tests run. The stand-in tests start no browser."""
 
@@ -887,6 +990,7 @@ class BrowserChoiceTests(SelfEditCase):
 
     def test_every_module_that_starts_a_browser(self):
         """tests/test_browser_print.py belongs to the browser tests: left out, measured and compared with them, never beside them."""
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         printing = (b"import unittest\nfrom tests import test_browser\nclass Print(unittest.TestCase):\n"
                     b"    def test_pdf(self): self.assertTrue(test_browser.browser.X)\n")
         base = {**WITH_BROWSER, "tests/test_browser_print.py": printing, "tests/test_web_browser.py": b""}
@@ -899,12 +1003,13 @@ class BrowserChoiceTests(SelfEditCase):
         self.assertFalse([modules for modules in seen if both & {*modules}], seen)
         self.change({"buddy/policy.py": b"SAFE = 2\n"}, "0000000b", base=base)
         del seen[:]
-        running, most = [], []
+        running, most, beside = [], [], []
         real = selfedit._run_module
 
         def run_module(source, home, module, *rest):
             running.append(module)
             most.append(sum(name in both for name in running))
+            beside.append(bool(both & {*running}) and not {*running} <= both)
             try:
                 return real(source, home, module, *rest)
             finally:
@@ -913,7 +1018,8 @@ class BrowserChoiceTests(SelfEditCase):
             tests = self.outcome_of("0000000b").tests
         self.assertEqual((tests.state, tests.passed, tests.browser), ("good", 5, "run"))
         self.assertEqual([{*modules} for modules in seen if both & {*modules}], [both, both])  # the running version, then the change
-        self.assertEqual(max(most), 1)  # one test browser at a time
+        self.assertLessEqual(max(most), selfedit.tests_at_once(True))
+        self.assertNotIn(True, beside)
         self.change({"buddy/tools/browser.py": b"X = 0\n"}, "0000000c", base=base)
         tests = self.outcome_of("0000000c").tests
         self.assertEqual((tests.state, len(tests.worse), "failed: tests.test_browser_print.Print.test_pdf" in tests.worse), ("bad", 2, True))
@@ -986,6 +1092,7 @@ class BrowserChoiceTests(SelfEditCase):
             self.assertNotIn("browser", json.loads((self.service.folder / "durations.json").read_text()))
 
     def test_a_measurement_counts_only_for_the_same_browser(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         self.change({"buddy/policy.py": b"SAFE = 2\n"})
         seen, counts = self.suites(), []
         for self.found in (None, self.top / "chrome.exe", self.top / "chrome.exe", self.top / "other.exe"):
@@ -1033,6 +1140,7 @@ class BrowserChoiceTests(SelfEditCase):
             check(None)
 
     def test_time_lost_to_the_measurement_is_explained(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         real, left = selfedit._run_suite, []
 
         def suite(files, processes, end, *rest):
@@ -1071,6 +1179,7 @@ class BrowserChoiceTests(SelfEditCase):
         self.assertNotIn(UNAVAILABLE, proposal.warnings)
 
     def test_the_two_measurements_are_apart(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         seen = self.suites()
         place = self.service.folder / "baseline"
         self.change({"docs/USER.md": b"new\n"}, "0000000a")
@@ -1106,6 +1215,7 @@ class BrowserChoiceTests(SelfEditCase):
         self.assertEqual(sum("tests.test_browser" in modules for modules in seen), 1)
 
     def test_browser_tests_that_take_too_long_do_not_hide_the_other_comparison(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         real = selfedit._run_suite
 
         def suite(files, processes, end, cancel, task_id, modules):
@@ -1148,6 +1258,7 @@ class BrowserChoiceTests(SelfEditCase):
         self.assertIn("Run self_test again", self.last_result())
 
     def test_the_card_before_the_test_tells_the_choice_and_the_time(self):
+        self.service.change_first = False  # the full measurement, as for every doubtful result
         self.change({"docs/USER.md": b"new\n"}, "0000000a")
         self.change({"buddy/policy.py": b"SAFE = 2\n"}, "0000000b")
         self.change({"buddy/policy.py": b"SAFE = 2\n", "tests/test_browser.py": NO_CHROME}, "0000000c")

@@ -2,6 +2,10 @@
 
 Your settings, tasks, notes and rules stay when you upgrade. Everything here that reaches further is off until you turn it on.
 
+## 0.5.1
+
+- **Buddy tests a change to itself much faster,** in about a third of the time or less. No test is left out.
+
 ## 0.5.0
 
 - **Buddy knows your skills.** It sees which of your approved skills fit a task and uses them on its own. If one turns out to
