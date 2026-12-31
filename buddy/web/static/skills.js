@@ -13,6 +13,7 @@ import { learnedLink } from "./learning.js";
 import { app } from "./app.js";
 
 const NEW = "_new"; // no skill can have this name
+const READY = "_ready"; // and none this one
 const MAIN = "SKILL.md";
 const MOST_ZIP = 2000000;
 const LOOK = { approved: "quiet", broken: "bad" };
@@ -39,9 +40,10 @@ export function skillsScreen([name] = []) {
     picker.value = "";
   } });
   const learned = learnedLink();
+  const ready = h("a", { class: "note-bar plain learned-link", href: `#/skills/${READY}` }, icon("skill"), h("span", null, t("skills.ready")), icon("right"));
   const node = h("div", { class: "tasks-screen notes-screen" }, h("aside", { class: "list", "aria-label": t("skills.title") }, h("div", { class: "list-head" }, h("h1", null, t("skills.title")),
     moreMenu(t("skills.new"), [{ label: t("skills.new.empty"), icon: "edit", run: () => go(NEW) }, { label: t("skills.new.zip"), icon: "file", run: () => picker.click() }, app.state?.here && { label: t("teach.title"), icon: "globe", run: teachDialog },
-      { label: t("skills.deleted"), icon: "trash", run: () => deletedSkills(deleted, (made) => { load(); go(made); }) }], button(t("skills.new"), { kind: "primary", small: true, icon: "plus" }))), learned, body, picker), pane);
+      { label: t("skills.deleted"), icon: "trash", run: () => deletedSkills(deleted, (made) => { load(); go(made); }) }], button(t("skills.new"), { kind: "primary", small: true, icon: "plus" }))), learned, ready, body, picker), pane);
 
   /** The address names the skill, so that a link or a restart comes back to it. */
   const go = (to) => {
@@ -53,13 +55,15 @@ export function skillsScreen([name] = []) {
     try {
       ({ skills: items, deleted } = await get("skills"));
       draw();
-      view?.changed?.(items.find((item) => item.name === selected));
+      view?.changed?.(items.find((item) => item.name === selected), items);
     } catch (error) {
       if (!items) put(body, empty("alert", error.message, "", button(t("again"), { onclick: load })));
     }
   }
 
   function draw() {
+    if (selected === READY) ready.setAttribute("aria-current", "true");
+    else ready.removeAttribute("aria-current");
     if (!items) return;
     sync(body, items.length ? items.map((item) => ({ key: item.name, sig: [item, item.name === selected], make: () => h("a", { class: "task-row", href: `#/skills/${item.name}`, "data-focus": item.name, "aria-current": item.name === selected ? "true" : null },
       h("span", { class: "task-text" }, line(item.name, { class: "task-title" }), h("span", { class: "task-sub" }, item.state !== "approved" && h("span", { class: `chip ${LOOK[item.state] || "needs"}` }, t(item.state === "new" ? "skills.state.new" : `skills.${item.state}`)), item.uses.quiet && h("span", { class: "chip" }, t("skills.quiet.short")), line(item.description || "", { class: "group-last" })))) }))
@@ -71,7 +75,7 @@ export function skillsScreen([name] = []) {
     node.classList.toggle("has-task", Boolean(next));
     draw();
     view?.leave?.();
-    view = !next ? { node: empty("skill", t("skills.pick"), t("skills.lead")) } : next === NEW ? editSkill(null, done) : next === STEPS ? stepsView() : skillView(next, done);
+    view = !next ? { node: empty("skill", t("skills.pick"), t("skills.lead")) } : next === NEW ? editSkill(null, done) : next === STEPS ? stepsView() : next === READY ? readyView(added) : skillView(next, done);
     put(pane, view.node);
   }
 
@@ -80,6 +84,11 @@ export function skillsScreen([name] = []) {
     app.refresh();
     if (to === selected) open(to);
     else go(to);
+  };
+
+  const added = () => {
+    load();
+    app.refresh();
   };
 
   async function importZip(file) {
@@ -208,6 +217,48 @@ function skillView(name, done) {
   load();
   return { node, dirty: () => Boolean(editor?.dirty()), changed: (now) => {
     if (item && !editor && now && now.sha256 !== item.sha256) load();
+  } };
+}
+
+// --- Ready-made ---------------------------------------------------------------------------
+
+/** The skills that come with Buddy. The whole text stands above "Add", because adding approves it. */
+function readyView(added) {
+  const list = h("div", { class: "ready-list" }, spinner());
+  const node = h("div", { class: "skill" }, h("div", { class: "skill-head" }, h("a", { class: "icon-button phone-back", href: "#/skills", "aria-label": t("back") }, icon("back")), h("h1", null, t("skills.ready"))),
+    h("p", null, t("skills.ready.lead")), list);
+  let items = null;
+
+  async function load() {
+    try {
+      ({ skills: items } = await get("ready-skills"));
+      draw();
+    } catch (error) {
+      if (!items) put(list, empty("alert", error.message, "", button(t("again"), { onclick: load })));
+    }
+  }
+
+  const draw = () => (items.length ? sync(list, items.map((item) => ({ key: item.name, sig: item, make: () => row(item) }))) : put(list, empty("skill", t("skills.ready.none"), "")));
+
+  const row = (item) => h("details", { class: "ready-skill" }, h("summary", { "data-focus": item.name }, icon("right"), h("span", { class: "ready-text" }, h("strong", null, line(item.name)), h("span", { class: "muted" }, reveal(item.description))), item.taken && h("span", { class: "chip" }, t("skills.ready.taken"))),
+    codeText(item.text), h("div", { class: "actions end" }, item.taken ? h("a", { class: "button", href: `#/skills/${item.name}` }, t("skills.ready.open"))
+      : [h("span", { class: "hint" }, t("skills.ready.hint")), button(t("skills.ready.add"), { kind: "primary", icon: "plus", onclick: (event) => act(event.currentTarget, () => add(item), (error) => {
+        toast(error.message, "bad");
+        load();
+      }) })]));
+
+  async function add(item) {
+    await post(`ready-skills/${item.name}`, { sha256: item.sha256 });
+    toast(t("skills.ready.added"));
+    await load();
+    list.querySelector(`[data-focus="${item.name}"]`)?.focus(); // the button is gone, so the keyboard goes on from its row
+    added();
+  }
+
+  load();
+  return { node, changed: (_, all) => { // one was added or deleted in another window, or renamed
+    const names = new Set(all.map((item) => item.name));
+    if (items?.some((item) => item.taken !== names.has(item.name))) load();
   } };
 }
 

@@ -6,6 +6,7 @@ import _winapi
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -21,9 +22,12 @@ from unittest import mock
 from buddy import paths, skills
 from buddy.audit import AuditLog
 from buddy.config import Config
+from buddy.context import SKILL_CHARS, skills_part
+from buddy.document_writers import check_sheets
 from buddy.paths import ABSENT
 from buddy.skills import SkillError, SkillLibrary, read_zip, skill_hash, with_description
 from buddy.store import Store
+from buddy.tools import build_tools
 from tests.test_paths import temp_folder
 
 
@@ -515,6 +519,107 @@ class HistoryTest(ChangeCase):
         self.assertEqual(self.library.review("tidy")[1]["SKILL.md"], "# Tidy\nHow to tidy up.\n")
         self.only("tidy")
         self.assertEqual(list((self.data / "skill-history" / "tidy").iterdir()), [])
+
+
+class ReadyTest(ChangeCase):
+    """The skills that come with Buddy."""
+
+    NAMES = ["check-spreadsheet", "compare-documents", "files-to-excel", "meeting-minutes", "report-from-numbers", "summarize-document",
+             "tidy-folder", "website-to-table"]
+
+    def test_the_texts_are_fit_for_use(self) -> None:
+        self.assertEqual([item.name for item in self.library.ready_made()], self.NAMES)
+        self.assertEqual({path.name for path in skills.READY.iterdir()}, set(self.NAMES), "a folder without a skill is a mistake")
+        for item in self.library.ready_made():
+            with self.subTest(item.name):
+                skills.check_name(item.name)
+                skills.check_files({"SKILL.md": item.text.encode()})
+                self.assertEqual([path.name for path in (skills.READY / item.name).iterdir()], ["SKILL.md"], "only this file is added")
+                self.assertTrue(item.text.startswith(f"---\ndescription: {item.description}\n---\n# "))
+                self.assertLessEqual(len(item.description), SKILL_CHARS, "the prompt would cut it")
+                self.assertTrue(item.text.isascii(), "nothing hidden and nothing that a screen could not show")
+                self.assertNotIn("\r", item.text)
+                self.assertLess(len(item.text), 4000, "a small model loses the thread in a long text")
+                self.assertIn("## Never\n", item.text)
+
+    def test_they_name_only_tools_and_arguments_that_exist(self) -> None:
+        """A model that is not very clever does literally what stands there."""
+        tools = build_tools(Config(path=self.data / "c.toml", data_dir=self.data))
+        arguments = {name for tool in tools.values() for name in tool.parameters["properties"]}
+        named = set()
+        for item in self.library.ready_made():
+            words = set(re.findall(r"`([a-z]+(?:_[a-z]+)*)`", item.text))
+            self.assertEqual({word for word in words if word not in tools and word not in arguments}, set(), item.name)
+            named |= words & tools.keys()
+        self.assertLessEqual({"read_document", "write_document", "ask_user", "move_path", "browser_open", "browser_sign_in", "run_command"}, named)
+
+    def test_the_words_of_buddy_that_they_quote_are_still_the_same(self) -> None:
+        source = skills.READY.parent
+        for name, words, file, there in (
+                ("summarize-document", 'Continue with start_line N', "tools/files.py", "Continue with start_line {number}."),
+                ("summarize-document", "`--- Page 3 of 20 ---`", "document_readers.py", "--- Page {number + 1} of {count} ---"),
+                ("summarize-document", "`--- Slide 3 ---`", "document_readers.py", "--- Slide {number}"),
+                ("check-spreadsheet", '`--- Sheet "May" ---`', "document_readers.py", "--- Sheet {quoted(name)}"),
+                ("check-spreadsheet", '"no saved result"', "document_readers.py", "'no saved result'"),
+                ("website-to-table", "Use browser_read with part=2 for more", "tools/browser_parts/reading.py", "Use browser_read with part={part + 1} for more."),
+                ("website-to-table", '"What it may reach"', "web/static/strings.js", '"set.page.reach": "What it may reach"'),
+                ("tidy-folder", "'Approve and stop asking'", "web/static/strings.js", '"ask.offers": "Approve and stop asking"')):
+            with self.subTest(words):
+                self.assertIn(words, (skills.READY / name / "SKILL.md").read_text("ascii"))
+                self.assertIn(there, (source / file).read_text("utf-8"), f"the skill {name} has to change as well")
+
+    def test_the_example_tables_can_be_written(self) -> None:
+        count = 0
+        for item in self.library.ready_made():
+            for block in re.findall(r"^ *```\n(.*?)^ *```$", item.text, re.MULTILINE | re.DOTALL):
+                if block.strip().startswith("["):
+                    check_sheets(json.loads(block))
+                    count += 1
+        self.assertEqual(count, 2)
+
+    def test_their_descriptions_all_fit_into_the_prompt(self) -> None:
+        for item in self.library.ready_made():
+            self.library.add_ready(item.name, item.sha256)
+        found, total = self.library.fitting("Make an Excel table from these invoices", 20)
+        self.assertEqual((total, found[0].name), (len(self.NAMES), "files-to-excel"))
+        text = skills_part(found, total, {}, "mark")
+        self.assertEqual([name for name in self.NAMES if f"\n- {name}: " not in text], [])
+
+    def test_adding_approves_exactly_what_was_read(self) -> None:
+        item = self.library.ready_made()[0]
+        self.assertFalse(item.taken)
+        self.assertEqual(self.library.list(), [], "none is there before the user adds it")
+        with self.assertRaisesRegex(SkillError, "another one now"):
+            self.library.add_ready(item.name, "0" * 64)
+        for name in ("no-such-skill", "..", "../ready_skills/tidy-folder"):
+            with self.assertRaisesRegex(SkillError, "no ready-made skill"):
+                self.library.add_ready(name, item.sha256)
+        self.assertEqual(self.library.list(), [])
+        self.assertEqual(self.library.add_ready(item.name, item.sha256), item.sha256)
+        self.assertEqual(self.library.load(item.name)[0], item.text)
+        self.assertEqual([version.how for version in self.library.versions(item.name)], ["ready-made"])
+        self.assertTrue(self.library.ready_made()[0].taken)
+
+    def test_the_users_own_skill_is_never_replaced(self) -> None:
+        item = self.library.ready_made()[0]
+        self.library.edit(item.name, None, {"SKILL.md": "Mine."})
+        with self.assertRaisesRegex(SkillError, "already a skill"):
+            self.library.add_ready(item.name, item.sha256)
+        self.assertEqual(self.library.load(item.name)[0], "Mine.")
+
+    def test_a_changed_copy_stays_and_a_deleted_one_can_come_again(self) -> None:
+        item = self.library.ready_made()[0]
+        self.library.add_ready(item.name, item.sha256)
+        changed = self.library.edit(item.name, item.sha256, {"SKILL.md": item.text + "Ask me first.\n"})
+        self.assertEqual(self.library.ready_made()[0].text, item.text, "the one that comes with Buddy stays as it is")
+        self.assertEqual(self.library.get(item.name).state, "approved")
+        self.library.delete(item.name, changed)
+        self.assertFalse(self.library.ready_made()[0].taken)
+        self.assertEqual(self.library.add_ready(item.name, item.sha256), item.sha256)
+
+    def test_a_copy_of_buddy_without_them(self) -> None:
+        with mock.patch.object(skills, "READY", self.data / "nothing"):
+            self.assertEqual(self.library.ready_made(), [])
 
 
 class RaceTest(ChangeCase):

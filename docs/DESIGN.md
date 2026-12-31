@@ -60,7 +60,7 @@ half of this contract. If the two disagree, `types.py` wins.
 | `buddy/context.py` | System prompt, history shortening |
 | `buddy/runner.py` | `Runner`: workers, scheduler thread, recovery, stop |
 | `buddy/processes.py` | `ProcessManager`: child processes in Job Objects |
-| `buddy/skills.py` | `SkillLibrary`: skills, their history, import and export |
+| `buddy/skills.py`, `ready_skills/` | `SkillLibrary`: skills, their history, import and export, and the skills that come with Buddy |
 | `buddy/connectors.py`, `connector_protocol.py`, `tools/connectors.py` | `ConnectorService`: tools of other programs over MCP |
 | `buddy/tools/__init__.py` | `build_tools(config) -> dict[str, Tool]` |
 | `buddy/tools/files.py`, `shell.py`, `notes.py`, `agents.py`, `schedules.py`, `skills.py` | Tools |
@@ -539,6 +539,11 @@ The API key variable and `env_block` names are stripped. Output is captured with
   of the whole folder, and any change needs approval again. A skill grants no permissions.
 - What the user writes, renames or takes back in the page is approved by that act, exactly as it was sent. What a task writes needs the card. What
   comes from a zip, or was changed by hand in the folder, needs a look and "Approve". The model cannot rename, delete, import or export a skill.
+- Ready-made skills: `buddy/ready_skills/<name>/SKILL.md`, part of the program and one text each. `ready_made()` lists them, and `add_ready(name, sha256)` copies the
+  one that the user has read into the folder of the skills and approves it. Nothing adds one by itself, the model does not hear of those that are not added, a skill of the
+  same name is never replaced, and an upgrade never changes a copy. They are written for models that do literally what stands there: at most 4,000 characters, exact
+  names of tools and arguments, one check at the end, and what never to do. In long work each one says to write findings into the same reply as the next call, because
+  older tool output is cut to 600 characters and a reply without a call ends the task. `test_skills.ReadyTest` checks names, arguments, examples and quoted words against the code.
 - Every change names the hash that the page showed. If the skill is another one by then, nothing happens. The old folder is set aside, read once more, and
   only then replaced; a crash in between is put right at the next start. One lock covers changes and reads, so a task gets the old skill or the new one.
   `use_skill` names the version, so that the model notices when files come from two of them.
@@ -766,6 +771,8 @@ Honest limit: approved code runs with all of Buddy's rights, and passing tests d
   as None, so it keeps each byte. A skill that holds the API key is not edited here: the page shows the key hidden, and saving would destroy it.
 - `GET skills`, `skills/<name>`, `.../versions`, `.../difference?older=&newer=`, `.../export`, `POST skills`, `.../edit`, `.../approve`, `.../revoke`, `.../delete`, `.../take-back`, `.../forget`.
   `uses` in the first two says how often, when last, how many failed, and `quiet`. Every change names the hash that the page showed. An old version can be taken back only after its difference was shown.
+- `GET ready-skills` gives the ready-made skills with their whole text and `taken`, and `POST ready-skills/<name>` adds one, with the hash of the text that the page showed.
+  The address `skills/_ready` cannot be the name of a skill.
 - `POST skills/import` takes a zip (up to 2 MB) with the checks of every upload and only looks at it. `GET skills/import/<token>/difference?name=` compares it with a skill of that name, and
   `POST skills/import/<token>` saves it, never approved.
 

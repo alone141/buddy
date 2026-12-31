@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from buddy.config import save_api_key
-from buddy.skills import MAX_ZIP
+from buddy.skills import MAX_ZIP, READY
 from tests.test_page import WritingCase
 from tests.test_web import Client, DemoCase
 
@@ -137,6 +137,21 @@ class SkillApiTest(SkillCase):
         for bad in (b"no zip", packed({"../SKILL.md": b"x"}), packed({"a.txt": b"x"})):
             self.assertEqual(self.send(bad)[0], 409)
 
+    def test_a_ready_made_skill_is_read_first_and_then_added(self) -> None:
+        found = self.client.get("ready-skills")[1]["skills"]
+        item = next(item for item in found if item["name"] == "tidy-folder")
+        self.assertEqual((len(found), item["taken"], item["text"][:4]), (8, False, "---\n"))
+        self.assertEqual([one["name"] for one in self.client.get("skills")[1]["skills"]], ["tidy"], "it counts for nothing yet")
+        self.assertEqual(self.client.post("ready-skills/tidy-folder", {"sha256": "0" * 64})[0], 409, "not the text that was shown")
+        self.assertEqual(self.client.post("ready-skills/tidy-folder", {})[0], 400)
+        self.assertEqual(self.client.post("ready-skills/nothing", {"sha256": item["sha256"]})[0], 409)
+        self.assertEqual(self.client.post("ready-skills/tidy-folder", {"sha256": item["sha256"]}), (200, {"name": "tidy-folder"}))
+        now = self.shown("tidy-folder")
+        self.assertEqual((now["state"], now["sha256"], now["files"]), ("approved", item["sha256"], {"SKILL.md": item["text"]}))
+        status, reply = self.client.post("ready-skills/tidy-folder", {"sha256": item["sha256"]})
+        self.assertEqual((status, reply["error"]["message"]), (409, "There is already a skill with this name."))
+        self.assertTrue(next(one for one in self.client.get("ready-skills")[1]["skills"] if one["name"] == "tidy-folder")["taken"])
+
     def test_the_export_can_come_back(self) -> None:
         _, headers, data = self.client.request("GET", "/api/skills/tidy/export")
         self.assertIn("tidy.zip", headers["Content-Disposition"])
@@ -159,6 +174,15 @@ await show("skills/weekly-report", "Approve this version"); const before = root.
         self.assertIn("U+200B", found[0])
         self.assertIn("characters that nobody can see", found[0])
         self.assertEqual(found[1], "Approved")
+
+    def test_adding_a_ready_made_skill(self) -> None:
+        found = self.write("""
+await show("skills", "Ready-made skills"); location.hash = "#/skills/_ready"; fire("hashchange"); const row = (name) => root.all("DETAILS").find((x) => x.shown.startsWith(name)); await until(() => row("tidy-folder"), "list"); row("tidy-folder").open = true; const out = { rows: root.all("DETAILS").length, text: row("tidy-folder").textContent };
+row("tidy-folder").all("BUTTON").find((x) => x.shown.trim() === "Add").click(); await until(() => row("tidy-folder").shown.includes("In your skills"), "added"); await until(() => root.querySelector(".list").shown.includes("tidy-folder"), "in the list");
+out.buttons = row("tidy-folder").all("BUTTON").length; out.other = row("files-to-excel").shown.includes("In your skills"); say(out);""")
+        self.assertEqual((found["rows"], found["buttons"], found["other"]), (8, 0, False))
+        self.assertIn("Never delete a file", found["text"], "the whole text is there before Add")
+        self.assertEqual((self.demo.config.data_dir / "skills" / "tidy-folder" / "SKILL.md").read_bytes(), (READY / "tidy-folder" / "SKILL.md").read_bytes())
 
     def test_a_half_written_skill_goes_along(self) -> None:
         self.quiet()

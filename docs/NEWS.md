@@ -2,6 +2,13 @@
 
 Your settings, tasks, notes and rules stay when you upgrade. Everything here that reaches further is off until you turn it on.
 
+## 0.6.0
+
+- **Eight ready-made skills come with Buddy:** summarize a document, compare two documents, collect details from many files in
+  Excel, write a report from numbers, check a spreadsheet, tidy a folder, turn meeting notes into minutes, and copy a list from
+  a website into a table. You find them under **Skills**, **Ready-made skills**. Buddy uses one only after you have added it.
+  It is then yours to change, and an upgrade leaves it as it is.
+
 ## 0.5.0
 
 - **Buddy knows your skills.** It sees which of your approved skills fit a task and uses them on its own. If one turns out to

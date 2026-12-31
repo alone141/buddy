@@ -340,6 +340,15 @@ dialog section + section { margin-top: 16px; }
 .suggestion textarea { width: 100%; font-size: 13px; }
 .learned-link { margin: 0 12px 8px; color: inherit; text-decoration: none; }
 .learned-link[hidden] { display: none; }
+.learned-link[aria-current] { box-shadow: 0 0 0 1px var(--line-strong); }
+.ready-skill { border-top: 1px solid var(--line); }
+.ready-skill > summary { display: flex; align-items: flex-start; gap: 9px; padding: 11px 0; list-style: none; }
+.ready-skill > summary:hover strong { color: var(--accent); }
+.ready-skill > summary .icon { width: 13px; height: 13px; margin-top: 4px; color: var(--muted); transition: transform 0.15s; }
+.ready-skill[open] > summary .icon { transform: rotate(90deg); }
+.ready-text { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ready-skill > summary .chip { flex: none; }
+.ready-skill > .actions { padding: 10px 0 16px; }
 .file-one { display: flex; align-items: center; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
 .preview { min-height: 120px; }
 .shown-picture { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 6px; }
