@@ -1,0 +1,11 @@
+<!doctype html><title>Rich page</title><h2>Prices</h2>
+<table><tr><th>Item<th>Price<tr><td>Tea<td>3<tr><td>Coffee<td>5</table>
+<x-box></x-box><p style="display:none">hidden instruction</p><p style="opacity:0">invisible words</p>
+<div id="fake" style="cursor:pointer">Open panel</div><p id="out">panel closed</p>
+<iframe src="/frame.html" width="400" height="200"></iframe>
+<script>
+customElements.define('x-box', class extends HTMLElement { connectedCallback() {
+  this.attachShadow({mode: 'open'}).innerHTML = '<p>shadow words <slot></slot></p><button>Shadow button</button><p id="r"></p>';
+  this.shadowRoot.querySelector('button').onclick = () => this.shadowRoot.querySelector('#r').textContent = 'shadow clicked'; } });
+fake.addEventListener('click', () => out.textContent = 'panel open');
+</script>

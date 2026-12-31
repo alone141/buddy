@@ -1,0 +1,5 @@
+<!doctype html><title>Tabs</title><a href="/form.html" target="_blank">Good popup</a>
+<button onclick="window.open('http://' + FORBIDDEN + '/form.html')">Bad popup</button>
+<a id="bad">Bad link</a><button onclick="location = '/redirect?to=' + encodeURIComponent('http://' + FORBIDDEN + '/form.html')">Sneaky button</button>
+<a href="/file.bin">Get file</a> <a href="/plain.txt">Read text</a>
+<script>const FORBIDDEN = '127.0.0.1:' + location.port; bad.href = 'http://' + FORBIDDEN + '/form.html';</script>

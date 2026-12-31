@@ -1,0 +1,12 @@
+<!doctype html><title>Order form</title><h1>Order form</h1>
+<form action="/submit" method="post">
+<input type="hidden" name="price" value="10">
+<label>Name <input name="name"></label>
+<label for="c">Colour</label><select id="c" name="colour"><option>Red<option>Green<option>Dark blue</select>
+<textarea name="note" placeholder="Note"></textarea>
+<label><input type="checkbox" name="agree"> I agree</label>
+<button>Send order</button></form>
+<div contenteditable="true" aria-label="Comment">old text</div>
+<select multiple aria-label="Sizes"><option>S<option>M<option>L</select>
+<button disabled>Not now</button> <input type="file" aria-label="Attachment">
+<p id="echo"></p><script>document.querySelector('[name=name]').oninput = e => echo.textContent = 'Hello ' + e.target.value;</script>

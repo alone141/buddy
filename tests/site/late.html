@@ -1,0 +1,3 @@
+<!doctype html><title>Late</title><p id="a">Loading</p><p id="b">spinner</p>
+<script>fetch('/slow?ms=900').then(r => r.text()).then(t => a.textContent = 'late data ' + t);
+setTimeout(() => { b.textContent = 'very late words'; }, 3000);</script>
