@@ -291,6 +291,8 @@ class Api:
             ("POST", f"notes/{one}/delete", self.delete_note, True),
             ("POST", f"notes/{one}/keep", self.keep_note, True),
             ("GET", "skills", self.skills, True),
+            ("GET", "ready-skills", self.ready_skills, True),
+            ("POST", f"ready-skills/{name}", self.add_ready_skill, True),
             ("POST", "skills", self.new_skill, True),
             ("POST", "skills/import", self.look_at_import, True),
             ("GET", r"skills/import/([0-9a-f]{32})/difference", self.import_difference, True),
@@ -1872,6 +1874,15 @@ class Api:
 
     def skills(self, request: Request) -> dict[str, Any]:
         return {"skills": self._skill_list(), "deleted": self._library().deleted()}
+
+    def ready_skills(self, request: Request) -> dict[str, Any]:
+        """Those that come with Buddy, with their whole text, because adding one approves it."""
+        return {"skills": [asdict(item) for item in self._library().ready_made()]}
+
+    def add_ready_skill(self, request: Request, name: str) -> dict[str, Any]:
+        self._free_name(name)
+        sha256 = self._library().add_ready(name, request.text("sha256", 64))
+        return self._skill_done(request, "ready_skill_added", name, sha256=sha256)
 
     def skill(self, request: Request, name: str) -> dict[str, Any]:
         """The text and the hash come from one read, so the user approves and edits what is shown."""

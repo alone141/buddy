@@ -64,7 +64,7 @@ down.
 **2. Copy the zip to the offline PC**, for example on a USB stick. To be sure that it is still the same file, compare its
 number there:
 
-    Get-FileHash .\Buddy-0.5.0-win64.zip
+    Get-FileHash .\Buddy-0.6.0-win64.zip
 
 **3. Unpack the zip** (right click, Extract All) and double click **Install Buddy**.
 
@@ -382,6 +382,11 @@ names them before you confirm. A Buddy that has a task of its own at work cannot
 A skill is a set of instructions for one kind of work, for example how your monthly report is made. Buddy uses a skill only
 after you approved it, and any change needs your approval again. A skill never gives extra permissions.
 
+- **Ready-made ones:** eight skills for everyday work come with Buddy, such as summarizing a document or collecting details from
+  many files in Excel. Press **Ready-made skills**, open one, read it, and press **Add**. Buddy uses none of them before that.
+  An added one is yours: change it as you like, and an upgrade of Buddy leaves it as it is. They are in English and written for
+  models of any size, with short steps. Say in your task what you want and where the files are, for example "Collect date,
+  number and amount from the invoices in C:\Work\May in an Excel table".
 - **Making one:** Buddy can suggest a skill during a task. Or press **New skill** and write it yourself, or take one **From a
   file (zip)**.
 - **Using one:** Buddy sees the names and descriptions of up to 20 approved skills that fit the task best, and loads the one it
@@ -818,6 +823,7 @@ These parts are written, but have not been tested the way you will use them:
 - antivirus programs and company rules that stop parts of Buddy
 - work with a real model server. The tests use a stand-in.
 - what Buddy learns from finished work: whether the suggestions of a real model are worth reading
+- the ready-made skills with a real model: how well it follows their steps. Try each one once with files that you know.
 - the separate Windows account and its start-up task. Only the plan (`-WhatIf`) was tested.
 - desktop control
 - self-editing with a real model: how good its changes are, and whether you can judge them from the approval

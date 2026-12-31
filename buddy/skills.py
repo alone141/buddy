@@ -4,8 +4,9 @@ A skill is usable only while its whole folder has the hash that the user approve
 every file name and every byte, and the text that is returned comes from the same read as the hash,
 so nothing can change in between. A skill grants no permission.
 
-What the user writes, takes back or saves in the page is approved by that act. What a task writes needs the approval
-card, and what comes from a zip or was changed by hand in the folder needs a look and a yes of its own.
+What the user writes, takes back or saves in the page is approved by that act, and so is a ready-made skill that the user
+adds after reading it. What a task writes needs the approval card, and what comes from a zip or was changed by hand in the
+folder needs a look and a yes of its own.
 
 Every content that Buddy replaces or removes stays in ``data_dir/skill-history/<name>``, one file for each version.
 All changes go through one lock, and a reader sees the old skill or the new one, never a mixture.
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from .store import Store
 
 MAIN_FILE = "SKILL.md"
+READY = Path(__file__).with_name("ready_skills")  # skills that come with Buddy: a folder with one text for each
 MAX_FILES = 100
 MAX_BYTES = 1_000_000
 MAX_LABEL = 200  # characters in the path of a file inside a skill
@@ -89,7 +91,7 @@ class SkillPage:
 class SkillVersion:
     id: str
     at: float
-    how: str  # "edited" by the user | "task" | "suggested" by Buddy, saved by the user | "found" (changed by hand in the folder) | "taken back" | "imported"
+    how: str  # "edited" by the user | "task" | "suggested" by Buddy, saved by the user | "found" (changed by hand in the folder) | "taken back" | "imported" | "ready-made"
     sha256: str
     files: list[str]
     size: int
@@ -111,6 +113,17 @@ class SkillFix:
     text: str  # the whole file with the replacement, as ``use_skill`` would show it
     change: FileChange
     files: dict[str, bytes]
+
+
+@dataclass(frozen=True)
+class ReadySkill:
+    """A skill that comes with Buddy. It counts for nothing until the user adds it."""
+
+    name: str
+    description: str
+    sha256: str
+    text: str
+    taken: bool  # the user has a skill with this name, added from here or not
 
 
 @dataclass(frozen=True)
@@ -579,6 +592,37 @@ class SkillLibrary:
             self._store.approve_skill(name, sha256)
 
     # What only the user does, in the page. ``sha256`` is what the page showed; None means that there is no such skill.
+
+    def ready_made(self) -> list[ReadySkill]:
+        """The skills that come with Buddy, by name. One that the user added is a copy, so an upgrade never changes it."""
+        with self._lock:
+            found = []
+            for name, files in self._ready().items():
+                text = _text(name, MAIN_FILE, files[MAIN_FILE])
+                found.append(ReadySkill(name, _description(text), skill_hash(files), text, paths.entry_state(self.folder / name) != ABSENT))
+            return found
+
+    @staticmethod
+    def _ready() -> dict[str, dict[str, bytes]]:
+        found = {}
+        for path in sorted(READY.glob(f"*/{MAIN_FILE}")):
+            try:
+                found[path.parent.name] = {MAIN_FILE: path.read_bytes()}
+            except OSError:
+                continue  # a program holds it just now; the others are still there
+        return found
+
+    def add_ready(self, name: str, sha256: str) -> str:
+        """Add a ready-made skill and approve it. ``sha256`` is the text that the user read. Never replaces a skill."""
+        with self._lock:
+            files = self._ready().get(name)
+            if files is None:
+                raise SkillError(f"Buddy has no ready-made skill named {ascii(name[:80])}.")
+            if skill_hash(files) != sha256:
+                raise SkillError(f"The ready-made skill {name} is another one now, so nothing was added. Look at it again.")
+            if paths.entry_state(self.folder / name) != ABSENT:
+                raise SkillError(f"There is already a skill named {name}.")
+            return self._put(name, files, None, "ready-made")
 
     def open_for_edit(self, name: str) -> SkillPage:
         files = self.read(name)
